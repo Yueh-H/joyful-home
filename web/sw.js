@@ -1,5 +1,5 @@
-const CACHE = 'joyful-home-shell-v5';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/contracts.js', '/floorplan.js', '/floorplan.css', '/icon.svg', '/manifest.webmanifest'];
+const CACHE = 'joyful-home-shell-v6';
+const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/butler.js', '/butler.css', '/contracts.js', '/floorplan.js', '/floorplan.css', '/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

@@ -1,3 +1,4 @@
+import './butler.js';
 import { API, CATEGORIES, CHAT_IMAGES, CHAT_LEGACY } from './contracts.js';
 import { createFloorplan } from './floorplan.js';
 
@@ -81,6 +82,7 @@ function actionRequester() {
 
 function loggedOut(message = '', configured = true) {
   sessionGeneration++;
+  window.resetButler();
   floorplan.reset();
   authenticated = false;
   lastUpdated = null;lastStateAttempt=null;automaticRefresh=null;clearTimeout(automaticRefreshTimer);automaticRefreshTimer=null;
@@ -388,12 +390,15 @@ function datePlus(date, days) {
   value.setUTCDate(value.getUTCDate() + days);
   return value.toISOString().slice(0, 10);
 }
+function isLow(item) {
+  return state?.butler?.rules?.[item.id]?.target != null ? item.quantity <= item.min_quantity : item.quantity < item.min_quantity;
+}
 function reminders() {
   const today = state.today;
   const result = [];
   for (const item of state.items) {
     if (item.quantity > 0 && item.best_before && item.best_before <= datePlus(today, 7)) result.push({ item, kind: 'expiry', icon: 'clock', label: item.best_before < today ? '效期已過，請確認狀況' : '近期到期，優先安排', detail: `效期 ${item.best_before} · ${fmt(item.quantity)} ${item.unit}`, action: '查看' });
-    if (item.quantity < item.min_quantity) result.push({ item, kind: 'low', icon: 'bag', label: '庫存快不夠了', detail: `剩 ${fmt(item.quantity)} ${item.unit} · 希望保有 ${fmt(item.min_quantity)} ${item.unit}`, action: '加入採買' });
+    if (isLow(item)) result.push({ item, kind: 'low', icon: 'bag', label: '庫存快不夠了', detail: `剩 ${fmt(item.quantity)} ${item.unit} · 希望保有 ${fmt(item.min_quantity)} ${item.unit}`, action: '加入採買' });
     if (item.next_due && item.next_due <= datePlus(today, 7)) result.push({ item, kind: 'maintenance', icon: 'tool', label: item.next_due < today ? '維護時間已過' : '該照顧一下了', detail: `預定維護 ${item.next_due}`, action: '完成維護' });
   }
   return result;
@@ -525,7 +530,12 @@ function render() {
   app.innerHTML = `<div class="shell ${activeTab==='map'?'map-shell':''}"><aside class="sidebar"><div class="brand"><img src="/icon.svg" alt=""><div>愉悅的家庭管家<small>A LITTLE CARE, EVERY DAY</small></div></div><nav class="nav" aria-label="主要導覽">${Object.entries(tabs).map(([key, [label, glyph]]) => `<button data-tab="${key}" class="${key === activeTab ? 'active' : ''}" ${key === activeTab ? 'aria-current="page"' : ''}>${icon(glyph)}<span class="nav-full">${label}</span><span class="nav-short">${key === 'inventory' ? '物品' : key === 'map' ? '地圖' : label}</span></button>`).join('')}</nav><div class="sidebar-note"><b>把家照顧好，也照顧彼此。</b>少一點忘記，多一點餘裕。<div class="sidebar-tools"><button class="text-button" data-export>匯出家的筆記</button><button class="text-button" data-logout>登出</button></div></div></aside><main class="main"><header class="topbar"><div class="eyebrow">${esc(dateLabel)}</div><div class="status-wrap"><span class="connection ${connected ? '' : 'offline'}">${busy ? '更新中' : connected ? '家庭庫存已連線' : '家庭庫存未連線'}</span><button class="refresh" aria-label="重新整理家庭資料" data-refresh ${busy ? 'disabled' : ''}>↻</button></div></header><div id="state-status">${stateStatus()}</div><div id="page">${state ? renderPage() : `<div class="no-data" role="status">${busy ? '正在讀取家的筆記…' : '暫時無法讀取家的筆記。請重新連線。'}</div>`}</div><div class="mobile-tools"><button class="text-button" data-export>匯出家的筆記</button><button class="text-button" data-logout>登出</button></div><footer class="page-footer">一點一滴，把日子過好。</footer></main></div>`;
   bindShell();
   bindPage();
+  if (state?.butler && activeTab === 'inventory') {
+    window.mountButler({state,request,refresh:()=>loadState(),esc,sessionGeneration});
+    window.mountCommands({request,refresh:()=>loadState(),esc});
+  }
   updateChatImages();
+  if (state?.butler && activeTab === 'chat') window.mountCommands({request,refresh:()=>loadState(),esc});
   if (activeTab === 'map' && state) floorplan.mount($('#floorplan-root'));
   const status = app.querySelector('.status-wrap');
   if (lastUpdated && status) {
@@ -576,7 +586,7 @@ function inventoryList() {
   if (!items.length) return empty('grid', state.items.length ? '這裡還沒有找到物品' : '家的物品，從這裡開始記', state.items.length ? '換個關鍵字或分類找找，也可以新增一樣物品。' : '不必一次整理完，先記下手邊最常用的一樣就好。', addButton('記下第一樣物品'));
   return items.map(item => {
     const group = category(item.category);
-    return `<article class="card item"><div class="item-top"><span class="icon-tile">${icon(group.icon)}</span><div class="item-title"><h3>${esc(item.name)}</h3><p>${esc(group.label)} · ${esc(item.location || '未分類')}</p></div><button class="edit" data-edit="${Number(item.id)}" aria-label="編輯 ${esc(item.name)}">編輯</button></div><div class="item-quantity"><strong>${fmt(item.quantity)}</strong>${esc(item.unit)}<span style="margin-left:auto">最低 ${fmt(item.min_quantity)} ${esc(item.unit)}</span></div><div class="item-meta">${item.quantity < item.min_quantity ? '<span class="tag warn">需要補充</span>' : ''}${item.best_before ? `<span class="tag ${item.best_before < state.today ? 'danger' : item.best_before <= datePlus(state.today, 7) ? 'warn' : ''}">效期 ${esc(item.best_before)}</span>` : ''}${item.opened ? '<span class="tag">已開封</span>' : ''}${item.model ? `<span class="tag">${esc(item.model)}</span>` : ''}${item.next_due ? `<span class="tag ${item.next_due <= state.today ? 'warn' : ''}">下次維護 ${esc(item.next_due)}</span>` : ''}${item.last_maintained ? `<span class="tag">上次維護 ${esc(item.last_maintained)}</span>` : ''}${item.interval_days ? `<span class="tag">每 ${fmt(item.interval_days)} 天維護</span>` : ''}</div>${item.description ? `<p class="item-note">${esc(item.description)}</p>` : ''}<div class="item-actions"><button class="button ghost small" data-look-location="${Number(item.id)}">看位置</button><button class="button secondary small" data-action="purchase" data-id="${Number(item.id)}">購入</button><button class="button ghost small" data-action="consume" data-id="${Number(item.id)}" ${item.quantity <= 0 ? 'disabled' : ''}>使用</button><button class="button ghost small" data-action="shopping_add" data-id="${Number(item.id)}">待買</button>${item.category === 'maintenance' || item.interval_days ? `<button class="button ghost small" data-action="maintain" data-id="${Number(item.id)}">已維護</button>` : ''}</div></article>`;
+    return `<article class="card item"><div class="item-top"><span class="icon-tile">${icon(group.icon)}</span><div class="item-title"><h3>${esc(item.name)}</h3><p>${esc(group.label)} · ${esc(item.location || '未分類')}</p></div><button class="edit" data-edit="${Number(item.id)}" aria-label="編輯 ${esc(item.name)}">編輯</button></div><div class="item-quantity"><strong>${fmt(item.quantity)}</strong>${esc(item.unit)}<span style="margin-left:auto">最低 ${fmt(item.min_quantity)} ${esc(item.unit)}</span></div><div class="item-meta">${isLow(item) ? '<span class="tag warn">需要補充</span>' : ''}${item.best_before ? `<span class="tag ${item.best_before < state.today ? 'danger' : item.best_before <= datePlus(state.today, 7) ? 'warn' : ''}">效期 ${esc(item.best_before)}</span>` : ''}${item.opened ? '<span class="tag">已開封</span>' : ''}${item.model ? `<span class="tag">${esc(item.model)}</span>` : ''}${item.next_due ? `<span class="tag ${item.next_due <= state.today ? 'warn' : ''}">下次維護 ${esc(item.next_due)}</span>` : ''}${item.last_maintained ? `<span class="tag">上次維護 ${esc(item.last_maintained)}</span>` : ''}${item.interval_days ? `<span class="tag">每 ${fmt(item.interval_days)} 天維護</span>` : ''}</div>${item.description ? `<p class="item-note">${esc(item.description)}</p>` : ''}<div class="item-actions"><button class="button ghost small" data-look-location="${Number(item.id)}">看位置</button><button class="button secondary small" data-action="purchase" data-id="${Number(item.id)}">購入</button><button class="button ghost small" data-action="consume" data-id="${Number(item.id)}" ${item.quantity <= 0 ? 'disabled' : ''}>使用</button><button class="button ghost small" data-action="shopping_add" data-id="${Number(item.id)}">待買</button>${item.category === 'maintenance' || item.interval_days ? `<button class="button ghost small" data-action="maintain" data-id="${Number(item.id)}">已維護</button>` : ''}</div></article>`;
   }).join('');
 }
 
@@ -964,6 +974,7 @@ async function start() {
 function refreshWhenReturning(debounce = true) {
   clearTimeout(automaticRefreshTimer);automaticRefreshTimer=null;
   if (document.visibilityState !== 'visible' || !authenticated || busy || chat.busy || dialog.open) return;
+  if (document.querySelector('#butler[data-dirty],#local-command:focus-within,#local-command[open]')) return;
   if (automaticRefresh) return automaticRefresh;
   if ([lastUpdated?.getTime(),lastStateAttempt].some(at=>at!=null&&Date.now()-at<AUTO_REFRESH_MS)) return;
   if (debounce) { automaticRefreshTimer=setTimeout(()=>refreshWhenReturning(false),180);return; }

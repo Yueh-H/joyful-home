@@ -185,8 +185,8 @@ def create_app(grocy=None, ai=None, db_path=None, password=None, secret=None, st
         with database() as db:
             db.execute("INSERT INTO activity VALUES (?,?,?)", (secrets.token_urlsafe(12), datetime.now(ZoneInfo("Asia/Taipei")).isoformat(timespec="seconds"), message))
 
-    def get_state(include_home=False):
-        state = app.state.grocy.chat_state() if include_home and hasattr(app.state.grocy, "chat_state") else app.state.grocy.state()
+    def get_state(include_home=False,preloaded=None):
+        state = preloaded if preloaded is not None else app.state.grocy.chat_state() if include_home and hasattr(app.state.grocy, "chat_state") else app.state.grocy.state()
         if include_home and "home_context" not in state:
             state["home_context"] = {"available": False, "reason": "目前庫存來源未提供家的地圖；不可推測房間或家具位置。"}
         with database() as db:
@@ -306,15 +306,28 @@ def create_app(grocy=None, ai=None, db_path=None, password=None, secret=None, st
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
         return response
 
+    from .butler import register, snapshot
+    register(app, authenticated)
+
     @app.get(c.STATE)
     def state(sid=Depends(authenticated)):
         with lock:
+            if isinstance(app.state.grocy, MongoInventory):
+                def together(data):
+                    info = snapshot(data)
+                    result = app.state.grocy._state_from(data)
+                    result["butler"] = info
+                    return result
+                return get_state(preloaded=app.state.grocy._run(together))
             return get_state()
 
     @app.get(c.EXPORT)
     def export(sid=Depends(authenticated)):
         with lock:
-            return JSONResponse({**get_state(), "floorplan": floorplan.read()}, headers={"Content-Disposition": f'attachment; filename="joyful-home-{today()}.json"'})
+            extra = {}
+            if isinstance(app.state.grocy, MongoInventory):
+                extra["butler"] = app.state.grocy.document()["inventory"].get("butler",{})
+            return JSONResponse({**get_state(), **extra, "floorplan": floorplan.read()}, headers={"Content-Disposition": f'attachment; filename="joyful-home-{today()}.json"'})
 
     @app.post(c.ITEMS)
     def create_item(body: c.ItemCreate, sid=Depends(authenticated)):
