@@ -17,7 +17,22 @@ jobs:
           python-version: '3.12'
           version: '0.7.19'
       - run: uv sync --extra dev --locked
-      - run: uv run pytest -q
+      - name: Prepare isolated MongoDB integration tests
+        run: |
+          image=$(awk '/image: mongo:7.0@sha256:/ {print $2}' compose.yaml)
+          test -n "$image"
+          container=$(docker create "$image")
+          trap 'docker rm -v "$container"' EXIT
+          docker cp "$container:/usr/bin/mongod" "$RUNNER_TEMP/mongod"
+          "$RUNNER_TEMP/mongod" --version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          mkdir -p ../joyful-home-map
+          cp tests/empty_layout_schema.py ../joyful-home-map/server.py
+      - name: Test including real MongoDB persistence and restarts
+        run: |
+          command -v mongod
+          uv run pytest -q -rs --junitxml="$RUNNER_TEMP/results.xml"
+          python -c "import sys, xml.etree.ElementTree as ET; sys.exit(bool(ET.parse(sys.argv[1]).findall('.//skipped')))" "$RUNNER_TEMP/results.xml"
       - name: JavaScript syntax
         run: |
           for file in web/*.js; do node --check "$file"; done
