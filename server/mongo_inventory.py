@@ -56,6 +56,8 @@ class MongoInventory:
                 result = operation(data)
                 if not write:
                     return result
+                from .butler import reconcile
+                reconcile(data)
                 changed = self.collection.update_one(
                     {"_id": self.home_id, "schema_version": 1, "version": document["version"]},
                     {"$set": {"inventory": data}, "$inc": {"version": 1}})
@@ -134,6 +136,9 @@ class MongoInventory:
             document = self.document()
             state = self._state_from(copy.deepcopy(document["inventory"]), allow_unknown_locations=True)
             state["home_context"] = home_context(document)
+            meta = document["inventory"].get("butler",{})
+            if meta.get("share_preferences") and meta.get("preferences"):
+                state["household_preferences"] = meta["preferences"]
             return state
         except MongoInventoryError:
             raise
@@ -172,6 +177,14 @@ class MongoInventory:
             if any(v is None and k not in {"best_before", "interval_days", "last_maintained"} for k, v in patch.items()):
                 raise MongoInventoryError("這個欄位不可留空。", 422)
             item = self._item(data, item_id)
+            meta = data.get("butler", {})
+            rule = meta.get("rules", {}).get(str(item_id), {})
+            if rule.get("target") is not None and patch.get("min_quantity", item["min_quantity"]) >= rule["target"]:
+                conflict("最低庫存不可達到或超過目標，請在庫存表一併調整。")
+            if patch.get("unit",item["unit"]) != item["unit"]:
+                if any(r["item_id"] == item_id for r in data["shopping"].values()):
+                    conflict("請先處理待買項目再修改單位。")
+                meta.get("usage",{}).pop(str(item_id),None)
             rows = batches(item)
             if "quantity" in patch:
                 if item["quantity"] != current["quantity"]:
@@ -212,12 +225,25 @@ class MongoInventory:
             if kind in {"purchase", "shopping_complete"}:
                 rows.append({"amount": amount, "best_before": operation.get("best_before"), "opened": operation.get("opened", False)})
             elif kind == "consume":
+                from .butler import now, record
                 rows = consume(rows, amount)
+                record(data, item_id, amount, now())
             elif kind == "shopping_add":
+                if data.get("butler",{}).get("rules",{}).get(str(item_id),{}).get("auto") and any(
+                    r["item_id"] == item_id for r in data["shopping"].values()):
+                    conflict("這項備品已經在採買清單中。")
                 sid = self._allocate(data, "shopping")
                 data["shopping"][str(sid)] = {"id": sid, "item_id": item_id, "amount": amount}
             set_batches(item, rows)
             if kind == "shopping_complete":
+                if (data.get("butler",{}).get("rules",{}).get(str(item_id),{}).get("auto")
+                        and amount < row["amount"]):
+                    sid = self._allocate(data, "shopping")
+                    data["shopping"][str(sid)] = dict(id=sid, item_id=item_id,
+                        amount=float(Decimal(str(row["amount"])) - Decimal(str(amount))))
+                    auto_ids = data["butler"].get("automatic", {})
+                    if auto_ids.get(str(item_id)) == shopping_id:
+                        auto_ids[str(item_id)] = sid
                 del data["shopping"][str(shopping_id)]
         return self._run(write, write=True)
 

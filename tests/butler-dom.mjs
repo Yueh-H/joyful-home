@@ -1,0 +1,36 @@
+// Run with node tests/butler-dom.mjs and jsdom available to Node.
+import {createRequire} from 'node:module';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const {JSDOM}=createRequire(import.meta.url)('jsdom');
+const dom=new JSDOM('<main id="page"><div class="toolbar"></div></main>');
+globalThis.window=dom.window;
+globalThis.document=window.document;
+const src=fs.readFileSync('web/butler.js','utf8').replace("'./contracts.js'", "'data:text/javascript;base64,"+fs.readFileSync('web/contracts.js').toString('base64')+"'");
+await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'));
+const $=s=>document.querySelector(s);
+const calls=[];
+const opts={sessionGeneration:1,request:async (path,data)=>{
+  calls.push({path,data});
+  if(path.endsWith('preview'))return {reply:'待確認',version:'1',preferences:'無香',rows:[],delete:null};
+},refresh:async()=>{},esc:v=>String(v??''),state:{items:[],butler:{rules:{},preferences:'',forecast:[],version:'1'}}};
+await window.mountButler(opts);
+window.mountCommands(opts);
+$('#butler').open=true;
+assert.equal(document.querySelectorAll('.starter input').length,30);
+$('.starter input').click();
+$('.starter + button').click();
+assert.equal($('[name=name]').value,'衛生紙');
+assert.equal($('#butler form').checkValidity(),false);
+$('[name=quantity]').value='2';
+$('[name=target]').value='6';
+$('[name=auto]').click();
+await $('#butler form').onsubmit({preventDefault(){}});
+assert.equal(calls[0].data.rows[0].target,6);
+assert.equal(calls[0].data.rows[0].auto,true);
+$('#local-command input').value='記住無香';
+await $('#local-command form').onsubmit({preventDefault(){}});
+assert.equal(calls.length,2);
+await $('#local-command [type=button]:not(.text-button)').onclick();
+assert.equal(calls[2].data.preferences,'無香');
+console.log('DOM checks passed');

@@ -63,6 +63,20 @@ def canonical(snapshot, schema_file=None):
            'locations': sorted(locations,key=lambda r:r['id']), 'layout': layout}
     if supplied_counters is not None:
         dto['counters'] = copy.deepcopy(inventory['counters'])
+    if 'butler' in snapshot:
+        from server.butler import Backup
+        checked = Backup.model_validate(snapshot['butler']).model_dump(mode='json',exclude_unset=True)
+        for field in ('rules','usage','automatic'):
+            if not set(checked.get(field,{})).issubset(inventory['items']):
+                raise ValueError('Unknown butler item.')
+        for key,rule in checked.get('rules',{}).items():
+            target = rule.get('target')
+            if (rule.get('auto') and target is None) or (target is not None and target <= inventory['items'][key]['min_quantity']):
+                raise ValueError('Invalid restock threshold.')
+        for key,sid in checked.get('automatic',{}).items():
+            if str(inventory['shopping'].get(str(sid),{}).get('item_id')) != key:
+                raise ValueError('Invalid shopping reference.')
+        dto['butler'] = inventory['butler'] = checked
     digest = hashlib.sha256(json.dumps(dto,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
     return dto, inventory, digest
 
@@ -118,6 +132,7 @@ def export_snapshot(adapter):
     return {'schema_version':1,'state':{'items':sorted(items,key=lambda r:r['id']),
                                       'shopping':sorted(data['shopping'].values(),key=lambda r:r['id'])},
             'locations':sorted(data['locations'].values(),key=lambda r:r['id']),
+            **({'butler':copy.deepcopy(data['butler'])} if 'butler' in data else {}),
             'counters':copy.deepcopy(data['counters']),
             'layout':copy.deepcopy(document['layout'])}
 

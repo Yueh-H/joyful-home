@@ -1,0 +1,86 @@
+# Home Assistant package. Both sensors share one authenticated GET.
+rest:
+  - resource: !secret joyful_home_summary_url
+    method: GET
+    headers:
+      Authorization: !secret joyful_home_authorization
+      Accept: application/json
+    scan_interval: 900
+    timeout: 10
+    sensor:
+      - name: Joyful Home Pending
+        unique_id: joyful_home_pending_v1
+        icon: mdi:cart-outline
+        availability: "{{ value_json is defined and value_json.pending is number and value_json.names is sequence and value_json.names is not string and value_json.names is not mapping }}"
+        value_template: "{{ value_json.pending }}"
+        json_attributes:
+          - names
+          - last_check
+      - name: Joyful Home Low
+        unique_id: joyful_home_low_v1
+        icon: mdi:package-variant-closed
+        availability: "{{ value_json is defined and value_json.low is number }}"
+        value_template: "{{ value_json.low }}"
+
+automation:
+  - id: joyful_home_inventory_summary_v1
+    alias: 家庭管家｜每日摘要與手動查詢
+    mode: single
+    triggers:
+      - trigger: time
+        at: "18:00:00"
+        id: daily
+      - trigger: event
+        event_type: joyful_home_check
+        id: manual
+    actions:
+      - action: homeassistant.update_entity
+        continue_on_error: true
+        target:
+          entity_id: sensor.joyful_home_pending
+      - variables:
+          pending: "{{ states('sensor.joyful_home_pending') }}"
+          low: "{{ states('sensor.joyful_home_low') }}"
+          names: "{{ state_attr('sensor.joyful_home_pending', 'names') or [] }}"
+          checked: "{{ state_attr('sensor.joyful_home_pending', 'last_check') }}"
+      - choose:
+          - conditions: "{{ not is_number(pending) or not is_number(low) }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: joyful_home_summary
+                  title: 家庭管家｜查詢失敗
+                  message: 暫時無法取得庫存，請確認家庭管家服務及連線。
+          - conditions: "{{ trigger.id == 'manual' or (pending | int(0)) > 0 or (low | int(0)) > 0 }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: joyful_home_summary
+                  title: 家庭管家｜採買摘要
+                  message: >-
+                    待買 {{ pending }} 項，低庫存 {{ low }} 項。
+                    {% if names %}品項：{{ names[:10] | join('、') }}{% if names | length > 10 %}等{% endif %}。{% endif %}
+                    上次巡查：{{ checked or '尚無紀錄' }}。
+        default:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: joyful_home_summary
+
+  # Optional example. Replace the entity ID before enabling this automation.
+  - id: joyful_home_shelf_v1
+    alias: 家庭管家｜備品櫃感測器示範
+    initial_state: false
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.example_supply_shelf_empty
+        from: "off"
+        to: "on"
+        for: "00:02:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: joyful_home_shelf
+          title: 家庭管家｜請確認備品櫃
+          message: 感測器持續回報空櫃，請確認其他收納位置及在途品項。系統未扣除庫存。
+      - event: joyful_home_check
